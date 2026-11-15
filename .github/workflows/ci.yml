@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Pruebas y ejecucion real
+    runs-on: windows-latest
+
+    steps:
+      - name: Descargar el repositorio
+        uses: actions/checkout@v7
+
+      - name: Instalar Pester y PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module Pester -MinimumVersion 5.5.0 -Force -SkipPublisherCheck -Scope CurrentUser
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          Get-Module -ListAvailable Pester, PSScriptAnalyzer |
+            Select-Object Name, Version |
+            Format-Table -AutoSize |
+            Out-String |
+            Write-Host
+
+      - name: Analisis estatico (falla solo con Severity Error)
+        shell: pwsh
+        run: |
+          $results = Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
+          if ($results) {
+            $results | Format-Table -AutoSize | Out-String | Write-Host
+          }
+          else {
+            Write-Host 'Sin incidencias de PSScriptAnalyzer.'
+          }
+          $errors = @($results | Where-Object { $_.Severity -eq 'Error' })
+          if ($errors.Count -gt 0) {
+            throw "PSScriptAnalyzer ha encontrado $($errors.Count) error(es)."
+          }
+
+      - name: Pruebas Pester
+        shell: pwsh
+        run: Invoke-Pester ./tests -CI -Output Detailed
+
+      - name: Ejecucion real en PowerShell 7
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File ./Get-CertExpiry.ps1 -OutputPath ./salida/ps7
+          $code = $LASTEXITCODE
+          Write-Host "Codigo de salida: $code"
+          if ($code -notin 0, 1, 2) {
+            throw "Codigo de salida inesperado: $code"
+          }
+          exit 0
+
+      - name: Ejecucion real en Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -File ./Get-CertExpiry.ps1 -OutputPath ./salida/ps51
+          $code = $LASTEXITCODE
+          Write-Host "Codigo de salida: $code"
+          if ($code -notin 0, 1, 2) {
+            throw "Codigo de salida inesperado: $code"
+          }
+          exit 0
+
+      - name: Publicar resultados
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cert-expiry-results
+          path: ./salida
+          if-no-files-found: warn
+          retention-days: 7
